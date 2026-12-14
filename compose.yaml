@@ -11,7 +11,8 @@ services:
     group_add:
       - "${DOCKER_GID:?Set DOCKER_GID para o GID de /var/run/docker.sock}"
     ports:
-      - "${IP_BIND:-0.0.0.0}:${DEVOPS_PORTS:-30000-30005:30000-30005}"
+      - "${IP_BIND:-127.0.0.1}:${DEVOPS_PORTS:-30000-30005:30000-30005}"
+      - "${VPN_PROXY_BIND_IP:-127.0.0.1}:${VPN_PROXY_PORT:-1080}:1080"
     environment:
       LOCAL_USER_ID: "${LOCAL_USER_ID:-1000}"
       LOCAL_GROUP_ID: "${LOCAL_GROUP_ID:-1000}"
@@ -38,6 +39,7 @@ services:
       - ${VPN_CONFIG_DIR:-./vpn-configs}:/etc/wireguard
       - ${OVPN_CONFIG_DIR:-./openvpn-configs}:/etc/openvpn
       - ${WG_KEYS_DIR:-./wireguard-keys}:/etc/wireguard/keys
+      - ${VPN_PROXY_ALLOWED_CIDRS_FILE:-./vpn-proxy-allowed-cidrs.conf}:/etc/devops-tools/vpn-proxy-allowed-cidrs.conf:ro
       - ./entrypoint.sh:/entrypoint.sh:ro
       - ./update-motd.sh:/usr/local/bin/update-motd.sh:ro
     command: ["sleep", "infinity"]

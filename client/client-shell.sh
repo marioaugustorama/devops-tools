@@ -2,7 +2,8 @@
 
 DEVOPS_CLIENT_SHELL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-if [ -n "${DEVOPS_CLIENT_SHELL_LOADED:-}" ]; then
+if [ -n "${DEVOPS_CLIENT_SHELL_LOADED:-}" ] && \
+   declare -F devops_client_refresh_prompt >/dev/null 2>&1; then
   return 0 2>/dev/null || exit 0
 fi
 export DEVOPS_CLIENT_SHELL_LOADED=1

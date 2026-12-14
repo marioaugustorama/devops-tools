@@ -9,6 +9,31 @@ local_uid="$(id -u)"
 local_gid="$(id -g)"
 docker_gid="$(stat -c %g /var/run/docker.sock 2>/dev/null || true)"
 devops_tag="$(cat "$VERSION_FILE" 2>/dev/null || echo "latest")"
+proxy_acl_file="${ROOT_DIR}/vpn-proxy-allowed-cidrs.conf"
+
+read_env_value() {
+  local key="$1" line value=""
+  if [ -f "$ENV_FILE" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        "$key"=*) value="${line#*=}" ;;
+      esac
+    done < "$ENV_FILE"
+  fi
+  printf '%s' "$value"
+}
+
+proxy_bind_ip="${VPN_PROXY_BIND_IP:-$(read_env_value VPN_PROXY_BIND_IP)}"
+proxy_port="${VPN_PROXY_PORT:-$(read_env_value VPN_PROXY_PORT)}"
+proxy_acl_path="${VPN_PROXY_ALLOWED_CIDRS_FILE:-$(read_env_value VPN_PROXY_ALLOWED_CIDRS_FILE)}"
+: "${proxy_bind_ip:=127.0.0.1}"
+: "${proxy_port:=1080}"
+: "${proxy_acl_path:=./vpn-proxy-allowed-cidrs.conf}"
+
+if [ ! -f "$proxy_acl_file" ]; then
+  cp "${ROOT_DIR}/vpn-proxy-allowed-cidrs.conf.example" "$proxy_acl_file"
+  chmod 600 "$proxy_acl_file"
+fi
 
 if [ -z "${docker_gid:-}" ]; then
   echo "Erro: não foi possível ler o GID de /var/run/docker.sock." >&2
@@ -23,8 +48,11 @@ DOCKER_GID=${docker_gid}
 DEVOPS_IMAGE=marioaugustorama/devops-tools
 DEVOPS_TAG=${devops_tag}
 APP_VERSION=${devops_tag}
-IP_BIND=0.0.0.0
+IP_BIND=127.0.0.1
 DEVOPS_PORTS=30000-30005:30000-30005
+VPN_PROXY_BIND_IP=${proxy_bind_ip}
+VPN_PROXY_PORT=${proxy_port}
+VPN_PROXY_ALLOWED_CIDRS_FILE=${proxy_acl_path}
 EOF
 
 echo "Arquivo .env gerado em: $ENV_FILE"

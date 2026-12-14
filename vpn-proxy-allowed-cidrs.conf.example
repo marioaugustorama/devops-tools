@@ -1,0 +1,3 @@
+# Um CIDR IPv4 permitido por linha. Linhas vazias e comentários são ignorados.
+# O acesso do próprio host Docker é adicionado automaticamente.
+# Copie para vpn-proxy-allowed-cidrs.conf e edite apenas a cópia local.

@@ -7,8 +7,6 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG USER_ID=1000
 ARG GROUP_ID=1000
 ARG BUILD_DATE
-ARG APP_VERSION
-ENV APP_VERSION=${APP_VERSION}
 
 LABEL org.label-schema.build-date=$BUILD_DATE
 
@@ -37,6 +35,8 @@ USER root
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+RUN install -d -m 0755 /etc/devops-tools
+
 RUN sed -i "s|http://archive.ubuntu.com/ubuntu|${APT_MIRROR}|g; s|http://security.ubuntu.com/ubuntu|${APT_SECURITY_MIRROR}|g" /etc/apt/sources.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -60,6 +60,8 @@ RUN sed -i "s|http://archive.ubuntu.com/ubuntu|${APT_MIRROR}|g; s|http://securit
     psmisc \
     curl \
     wget \
+    ca-certificates \
+    gnupg \
     rsync \
     aria2 \
     git \
@@ -69,13 +71,20 @@ RUN sed -i "s|http://archive.ubuntu.com/ubuntu|${APT_MIRROR}|g; s|http://securit
     groff \
     mandoc \
     bmon \
+    microsocks \
+    iptables \
     mysql-client \
     postgresql-client \
     python3-pip \
     sshfs \
     bash-completion \
     ansible && \
+    find /usr/lib/python3/dist-packages/ansible_collections -type d -name tests -prune -exec rm -rf '{}' + && \
+    rm -rf /usr/lib/python3/dist-packages/Cryptodome/SelfTest && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+ARG APP_VERSION
+ENV APP_VERSION=${APP_VERSION}
 
 RUN locale-gen pt_BR.UTF-8 && \
     update-locale LANG=pt_BR.UTF-8
@@ -91,6 +100,7 @@ ENV PATH=/var/lib/devops-pkg/bin:${PATH}
 # Atualiza o motd e bashrc (se arquivos existirem no contexto)
 COPY update-motd.sh /usr/local/bin/update-motd.sh
 COPY update_bashrc /usr/local/bin/update_bashrc
+COPY tmux.conf /etc/tmux.conf
 RUN chmod +x /usr/local/bin/update-motd.sh && \
     cat /usr/local/bin/update_bashrc >> /etc/bash.bashrc && \
     echo "/usr/local/bin/update-motd.sh" >> /etc/bash.bashrc && \

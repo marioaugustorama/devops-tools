@@ -13,7 +13,10 @@ backup/
 home/
 pkg_state/
 vpn-configs/
+openvpn-configs/
 wireguard-keys/
+vpn-proxy-allowed-cidrs.conf
+*.ovpn
 
 # Credenciais de nuvem e ferramentas
 .kube/
@@ -36,6 +39,13 @@ adc.json
 # Credenciais/chaves comuns (não devem entrar no contexto)
 *.pem
 *.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.mobileconfig
+secrets/
+**/secrets/**
 id_rsa
 id_ed25519
 known_hosts
@@ -66,3 +76,4 @@ node_modules/
 
 # Outros
 run-dev.sh
+%s .Source .Destination}}{{end}}

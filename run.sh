@@ -2,7 +2,7 @@
 set -euo pipefail
 
 WORKSPACE_DIR="$(pwd)"
-WORKSPACE_AUTO_SYNC="${DEVOPS_WORKSPACE_AUTO_SYNC:-1}"
+WORKSPACE_AUTO_SYNC="${DEVOPS_WORKSPACE_AUTO_SYNC:-0}"
 WORKSPACE_FIX_PERMS="${DEVOPS_WORKSPACE_FIX_PERMS:-1}"
 
 workspace_log() {
@@ -81,11 +81,14 @@ IMAGE_TAG=${DEVOPS_TAG:-$DEFAULT_TAG}
 
 # Mapeamento de portas (faixa consistente)
 PORTS="30000-30005:30000-30005"
+VPN_PROXY_PORT="${VPN_PROXY_PORT:-1080}"
+VPN_PROXY_BIND_IP="${VPN_PROXY_BIND_IP:-127.0.0.1}"
+VPN_PROXY_ALLOWED_CIDRS_FILE="${VPN_PROXY_ALLOWED_CIDRS_FILE:-}"
 
 USER_ID=$(id -u)
 GROUP_ID=$(id -g)
-IP_BIND="0.0.0.0"
-DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || echo 0)
+IP_BIND="${IP_BIND:-127.0.0.1}"
+DOCKER_GID="${DOCKER_GID:-$(stat -c %g /var/run/docker.sock 2>/dev/null || echo 0)}"
 RUN_CONTAINER_NAME="${DEVOPS_CONTAINER_NAME:-devops-tools}"
 PKG_STATE_DIR="${PKG_STATE_DIR:-$(pwd)/pkg_state}"
 VPN_CONFIG_DIR="${VPN_CONFIG_DIR:-$(pwd)/vpn-configs}"
@@ -96,10 +99,23 @@ ENABLE_WG_FORWARDING=${ENABLE_WG_FORWARDING:-0}
 DEVOPS_DNS=${DEVOPS_DNS:-}
 DEVOPS_DNS_SEARCH=${DEVOPS_DNS_SEARCH:-}
 DEVOPS_DNS_AUTO=${DEVOPS_DNS_AUTO:-1}
+DEVOPS_GUI_AUTO=${DEVOPS_GUI_AUTO:-1}
+DEVOPS_X11_AUTO_XHOST=${DEVOPS_X11_AUTO_XHOST:-0}
 DEVOPS_DOCKER_CONTEXT="${DEVOPS_DOCKER_CONTEXT:-${DOCKER_CONTEXT:-}}"
 DEVOPS_DOCKER_CONTEXT_PROMPT="${DEVOPS_DOCKER_CONTEXT_PROMPT:-1}"
 DEVOPS_REMOTE_VOLUME_PREFIX="${DEVOPS_REMOTE_VOLUME_PREFIX:-$RUN_CONTAINER_NAME}"
+DEVOPS_REMOTE_WORKSPACE="${DEVOPS_REMOTE_WORKSPACE:-}"
 PKG_BIN_VOLUME="${PKG_BIN_VOLUME:-${DEVOPS_REMOTE_VOLUME_PREFIX}-pkg-bin}"
+X11_ACCESS_GRANTED=0
+X11_ACCESS_USER=""
+
+cleanup_x11_access() {
+    if [ "$X11_ACCESS_GRANTED" = "1" ] && command -v xhost >/dev/null 2>&1; then
+        xhost "-SI:localuser:$X11_ACCESS_USER" >/dev/null 2>&1 || true
+        X11_ACCESS_GRANTED=0
+    fi
+}
+trap cleanup_x11_access EXIT
 
 # If PKG_STATE_DIR comes from the environment and is not writable (e.g. /var/lib/*),
 # fall back to a local directory so non-root users can run the container.
@@ -120,11 +136,19 @@ show_help() {
     echo "  Env: DEVOPS_CONTAINER_NAME=<nome> Nome do container para iniciar/conectar"
     echo "  Env: DEVOPS_REMOTE_VOLUME_PREFIX=<nome> Prefixo dos volumes em contexto remoto"
     echo "  Env: PKG_BIN_VOLUME=<nome> Volume nomeado para /var/lib/devops-pkg/bin"
-    echo "  Env: DEVOPS_WORKSPACE_AUTO_SYNC=0|1 Atualiza o checkout local via git pull --ff-only"
+    echo "  Env: DOCKER_GID=<gid> GID do socket Docker quando não detectado no host remoto"
+    echo "  Env: DEVOPS_WORKSPACE_AUTO_SYNC=0|1 Atualiza o checkout via git pull (padrão: 0)"
     echo "  Env: DEVOPS_WORKSPACE_FIX_PERMS=0|1 Corrige permissões executáveis do workspace"
     echo "  Env: DEVOPS_DNS=IP[,IP] DEVOPS_DNS_SEARCH=dominio[,dominio] DEVOPS_DNS_AUTO=0|1"
+    echo "  Env: VPN_PROXY_BIND_IP=<IP> VPN_PROXY_PORT=<porta> Bind e porta local do proxy SOCKS5"
+    echo "  Env: VPN_PROXY_ALLOWED_CIDRS_FILE=<arquivo> Lista de redes clientes permitidas"
+    echo "  Env: DEVOPS_GUI_AUTO=0|1 Propaga DISPLAY/WAYLAND e monta sockets gráficos locais"
+    echo "  Env: DEVOPS_X11_AUTO_XHOST=0|1 Autoriza acesso X11 local antes do docker run (padrão: 0)"
+    echo "  Env: DEVOPS_REMOTE_WORKSPACE=<caminho> Caminho do workspace no host Docker remoto"
     echo
     echo "Comandos:"
+    echo "  restart              Reiniciar o container existente no Docker context selecionado"
+    echo "  stop                 Parar o container existente no Docker context selecionado"
     echo "  Se nenhum comando for fornecido, um shell interativo (bash) será iniciado."
     echo "  Qualquer comando fornecido será executado dentro do container Docker."
     echo
@@ -133,6 +157,7 @@ show_help() {
     echo "  $0 backup        Executa o script backup dentro do container Docker."
     echo "  $0 tools-web     Sobe serviço HTTP de utilidades no container (porta 30000)."
     echo "  $0 backup-web    Alias legado para tools-web."
+    echo "  DEVOPS_DOCKER_CONTEXT=note-zello $0 restart"
 }
 
 docker_context_exists() {
@@ -218,6 +243,42 @@ find_existing_devops_container() {
     done
 
     return 1
+}
+
+manage_existing_container() {
+    local action="$1"
+    local docker_context existing_container running
+    local -a docker_cmd
+
+    docker_context="$(select_docker_context)"
+    docker_cmd=(docker --context "$docker_context")
+    echo "Usando docker context: $docker_context"
+
+    existing_container="$(find_existing_devops_container "$docker_context" || true)"
+    if [ -z "$existing_container" ]; then
+        echo "Nenhum container devops-tools encontrado no contexto '$docker_context'." >&2
+        return 1
+    fi
+
+    case "$action" in
+        restart)
+            echo "Reiniciando container '$existing_container' no contexto '$docker_context'..."
+            "${docker_cmd[@]}" restart "$existing_container"
+            ;;
+        stop)
+            running="$("${docker_cmd[@]}" container inspect -f '{{.State.Running}}' "$existing_container" 2>/dev/null || true)"
+            if [ "$running" != "true" ]; then
+                echo "Container '$existing_container' já está parado no contexto '$docker_context'."
+                return 0
+            fi
+            echo "Parando container '$existing_container' no contexto '$docker_context'..."
+            "${docker_cmd[@]}" stop "$existing_container"
+            ;;
+        *)
+            echo "Ação inválida: $action" >&2
+            return 2
+            ;;
+    esac
 }
 
 select_docker_context_numeric() {
@@ -325,6 +386,52 @@ if [ "$DEVOPS_DNS_AUTO" = "1" ]; then
     auto_detect_dns_from_wireguard
 fi
 
+enable_local_graphics() {
+    local -n flags_ref=$1
+    local runtime_socket
+    local xauth_host
+    local xauth_container=/tmp/.Xauthority-host
+
+    [ "$DEVOPS_GUI_AUTO" = "1" ] || return 0
+
+    if [ -n "${XDG_SESSION_TYPE:-}" ]; then
+        flags_ref+=(-e "XDG_SESSION_TYPE=$XDG_SESSION_TYPE")
+    fi
+
+    if [ -n "${DISPLAY:-}" ] && [ -d /tmp/.X11-unix ]; then
+        flags_ref+=(
+            -e "DISPLAY=$DISPLAY"
+            -v /tmp/.X11-unix:/tmp/.X11-unix
+        )
+
+        xauth_host="${XAUTHORITY:-$HOME/.Xauthority}"
+        if [ -f "$xauth_host" ]; then
+            flags_ref+=(
+                -e "XAUTHORITY=$xauth_container"
+                -v "$xauth_host:$xauth_container:ro"
+            )
+        fi
+
+        if [ "$DEVOPS_X11_AUTO_XHOST" = "1" ] && command -v xhost >/dev/null 2>&1; then
+            X11_ACCESS_USER="$(id -un)"
+            if xhost "+SI:localuser:$X11_ACCESS_USER" >/dev/null 2>&1; then
+                X11_ACCESS_GRANTED=1
+            fi
+        fi
+    fi
+
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        runtime_socket="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+        if [ -S "$runtime_socket" ]; then
+            flags_ref+=(
+                -e "WAYLAND_DISPLAY=$WAYLAND_DISPLAY"
+                -e XDG_RUNTIME_DIR=/tmp
+                -v "$runtime_socket:/tmp/$WAYLAND_DISPLAY"
+            )
+        fi
+    fi
+}
+
 
 run() {
     local docker_context
@@ -332,6 +439,7 @@ run() {
     local existing_container
     local running_container
     local -a docker_cmd
+    local -a docker_flags
 
     docker_context="$(select_docker_context)"
     docker_cmd=(docker --context "$docker_context")
@@ -358,11 +466,38 @@ run() {
 
     if docker_context_is_remote "$docker_context"; then
         remote_context=1
-        echo "Nenhum container devops-tools rodando no contexto remoto; iniciando com volumes nomeados remotos..."
+        local remote_host remote_docker_gid
+        remote_host="$(docker_context_host "$docker_context")"
+        case "${remote_host,,}" in
+            *note-zello*)
+                if [ -z "$DEVOPS_REMOTE_WORKSPACE" ]; then
+                    DEVOPS_REMOTE_WORKSPACE="/home/zello/k8s/home"
+                fi
+                remote_docker_gid="$(ssh -o BatchMode=yes -o ConnectTimeout=5 note-zello 'stat -c %g /var/run/docker.sock' 2>/dev/null || true)"
+                if [[ "$remote_docker_gid" =~ ^[0-9]+$ ]]; then
+                    DOCKER_GID="$remote_docker_gid"
+                else
+                    echo "Aviso: não consegui detectar o GID do socket em note-zello; usando DOCKER_GID=$DOCKER_GID." >&2
+                fi
+                ;;
+        esac
+        if [ -n "$DEVOPS_REMOTE_WORKSPACE" ]; then
+            echo "Nenhum container devops-tools rodando no contexto remoto; montando '$DEVOPS_REMOTE_WORKSPACE' em /tools com DOCKER_GID=$DOCKER_GID..."
+        else
+            echo "Nenhum container devops-tools rodando no contexto remoto; iniciando com volumes nomeados remotos..."
+        fi
     fi
 
     if [ "$remote_context" -eq 0 ]; then
         mkdir -p home backup logs "$PKG_STATE_DIR" "$VPN_CONFIG_DIR" "$OVPN_CONFIG_DIR" "$WG_KEYS_DIR"
+        VPN_PROXY_ALLOWED_CIDRS_FILE="${VPN_PROXY_ALLOWED_CIDRS_FILE:-$(pwd)/vpn-proxy-allowed-cidrs.conf}"
+        if [ ! -f "$VPN_PROXY_ALLOWED_CIDRS_FILE" ]; then
+            mkdir -p "$(dirname "$VPN_PROXY_ALLOWED_CIDRS_FILE")"
+            cp "$(dirname "${BASH_SOURCE[0]}")/vpn-proxy-allowed-cidrs.conf.example" "$VPN_PROXY_ALLOWED_CIDRS_FILE"
+            chmod 600 "$VPN_PROXY_ALLOWED_CIDRS_FILE"
+        fi
+    elif [ -z "$VPN_PROXY_ALLOWED_CIDRS_FILE" ] && [ -n "$DEVOPS_REMOTE_WORKSPACE" ]; then
+        VPN_PROXY_ALLOWED_CIDRS_FILE="$DEVOPS_REMOTE_WORKSPACE/vpn-proxy-allowed-cidrs.conf"
     fi
 
     docker_flags=(
@@ -377,19 +512,33 @@ run() {
         -e LOCAL_GROUP_ID="$GROUP_ID"
         -e APP_VERSION="$VERSION"
         -p "$IP_BIND:$PORTS"
+        -p "$VPN_PROXY_BIND_IP:$VPN_PROXY_PORT:1080"
     )
 
     if [ "$remote_context" -eq 1 ]; then
-        docker_flags+=(
-            -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-home:/tools"
-            -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-backup:/backup"
-            -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-logs:/var/log"
-            -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-pkg-state:/var/lib/devops-pkg"
-            -v "${PKG_BIN_VOLUME}:/var/lib/devops-pkg/bin"
-            -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-wireguard:/etc/wireguard"
-            -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-openvpn:/etc/openvpn"
-            -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-wireguard-keys:/etc/wireguard/keys"
-        )
+        if [ -n "$DEVOPS_REMOTE_WORKSPACE" ]; then
+            docker_flags+=(
+                -v "$DEVOPS_REMOTE_WORKSPACE:/tools"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-backup:/backup"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-logs:/var/log"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-pkg-state:/var/lib/devops-pkg"
+                -v "${PKG_BIN_VOLUME}:/var/lib/devops-pkg/bin"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-wireguard:/etc/wireguard"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-openvpn:/etc/openvpn"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-wireguard-keys:/etc/wireguard/keys"
+            )
+        else
+            docker_flags+=(
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-home:/tools"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-backup:/backup"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-logs:/var/log"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-pkg-state:/var/lib/devops-pkg"
+                -v "${PKG_BIN_VOLUME}:/var/lib/devops-pkg/bin"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-wireguard:/etc/wireguard"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-openvpn:/etc/openvpn"
+                -v "${DEVOPS_REMOTE_VOLUME_PREFIX}-wireguard-keys:/etc/wireguard/keys"
+            )
+        fi
     else
         docker_flags+=(
             -v "$(pwd)/home:/tools"
@@ -402,6 +551,10 @@ run() {
             -v "$OVPN_CONFIG_DIR:/etc/openvpn"
             -v "$WG_KEYS_DIR:/etc/wireguard/keys"
         )
+    fi
+
+    if [ -n "$VPN_PROXY_ALLOWED_CIDRS_FILE" ]; then
+        docker_flags+=(-v "$VPN_PROXY_ALLOWED_CIDRS_FILE:/etc/devops-tools/vpn-proxy-allowed-cidrs.conf:ro")
     fi
 
     if [ -n "$DEVOPS_DNS" ]; then
@@ -420,12 +573,14 @@ run() {
         done < <(echo "$DEVOPS_DNS_SEARCH" | tr ',;' '\n')
     fi
 
-    # Usa entrypoint local atualizado se existir (evita precisar rebuildar imagem para ajustes)
-    if [ "$remote_context" -eq 0 ] && [ -f "$(pwd)/entrypoint.sh" ]; then
-        docker_flags+=(-v "$(pwd)/entrypoint.sh:/entrypoint.sh:ro")
-    fi
-    if [ "$remote_context" -eq 0 ] && [ -f "$(pwd)/update-motd.sh" ]; then
-        docker_flags+=(-v "$(pwd)/update-motd.sh:/usr/local/bin/update-motd.sh:ro")
+    # Usa os componentes locais de runtime para não misturar o checkout atual com
+    # scripts antigos embutidos na imagem.
+    if [ "$remote_context" -eq 0 ]; then
+        [ -f "$(pwd)/entrypoint.sh" ] && docker_flags+=(-v "$(pwd)/entrypoint.sh:/entrypoint.sh:ro")
+        [ -f "$(pwd)/update-motd.sh" ] && docker_flags+=(-v "$(pwd)/update-motd.sh:/usr/local/bin/update-motd.sh:ro")
+        [ -d "$(pwd)/scripts" ] && docker_flags+=(-v "$(pwd)/scripts:/usr/local/scripts:ro")
+        [ -f "$(pwd)/utils.sh" ] && docker_flags+=(-v "$(pwd)/utils.sh:/usr/local/bin/utils.sh:ro")
+        [ -f "$(pwd)/bin/pkg_add" ] && docker_flags+=(-v "$(pwd)/bin/pkg_add:/usr/local/bin/pkg_add:ro")
     fi
 
     # Propaga flags de controle de auto-restauração/manifestos quando definidos
@@ -442,6 +597,10 @@ run() {
         fi
     fi
 
+    if [ "$remote_context" -eq 0 ]; then
+        enable_local_graphics docker_flags
+    fi
+
     "${docker_cmd[@]}" run "${docker_flags[@]}" "$IMAGE_NAME:$IMAGE_TAG" "$@"
 }
 
@@ -449,6 +608,17 @@ run() {
 if [[ "${1-}" == "--help" || "${1-}" == "-h" ]]; then
     show_help
     exit 0
+fi
+
+if [[ "${1-}" == "restart" || "${1-}" == "stop" ]]; then
+    action="$1"
+    shift
+    if [ "$#" -gt 0 ]; then
+        echo "Uso: $0 $action" >&2
+        exit 2
+    fi
+    manage_existing_container "$action"
+    exit $?
 fi
 
 # Executar a função 'run'

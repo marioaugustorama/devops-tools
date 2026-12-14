@@ -9,9 +9,17 @@ AWSCLI_ZIP="awscli-exe-linux-x86_64.zip"
 source /usr/local/bin/utils.sh || { echo "Falha ao carregar /usr/local/bin/utils.sh"; exit 1; }
 
 # Se já instalado no volume persistente, sai
-if pkg_bin_exists aws; then
-    echo "AWS CLI já instalado: $(aws --version 2>&1)"
-    exit 0
+AWS_BIN_DIR="$(get_pkg_bin_dir)"
+AWS_CMD="${AWS_BIN_DIR}/aws"
+if [ -x "$AWS_CMD" ]; then
+    if aws_version_output=$("$AWS_CMD" --version 2>&1); then
+        echo "AWS CLI já instalado: $aws_version_output"
+        exit 0
+    fi
+
+    echo "Aviso: instalação existente do AWS CLI está quebrada em $AWS_CMD; reinstalando." >&2
+    rm -f "$AWS_CMD" "${AWS_BIN_DIR}/aws_completer"
+    rm -rf "${AWS_BIN_DIR}/aws-cli"
 fi
 
 # Baixa o AWS CLI
@@ -34,11 +42,14 @@ fi
 
 # Instala o AWS CLI
 echo "Instalando AWS CLI..."
-AWS_BIN_DIR="$(get_pkg_bin_dir)"
 ./aws/install -i "${AWS_BIN_DIR}/aws-cli" -b "$AWS_BIN_DIR" || error_exit "Falha ao instalar o AWS CLI"
+
+if [ ! -x "$AWS_CMD" ]; then
+    error_exit "O binário do AWS CLI não foi encontrado em $AWS_CMD após a instalação."
+fi
 
 # Limpeza
 echo "Limpando arquivos temporários..."
 rm -rf "$AWSCLI_ZIP" aws || error_exit "Falha ao limpar arquivos temporários"
 
-echo "Instalação do AWS CLI concluída com sucesso: $( "$AWS_BIN_DIR/aws" --version 2>&1 )"
+echo "Instalação do AWS CLI concluída com sucesso: $("$AWS_CMD" --version 2>&1)"

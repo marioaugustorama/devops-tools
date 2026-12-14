@@ -349,7 +349,7 @@ install_packages() {
       continue
     fi
     echo "Instalando pacote: $pkg"
-    try_run_sudo "$script_path"
+    try_run_sudo bash "$script_path"
     mark_installed "$pkg"
     echo "Pacote '$pkg' instalado."
   done

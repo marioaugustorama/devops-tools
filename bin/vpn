@@ -8,6 +8,12 @@ STATE_DIR="${VPN_STATE_DIR:-/var/lib/devops-pkg/vpn}"
 OPENVPN_PID_FILE="${STATE_DIR}/openvpn.pid"
 OPENVPN_PROFILE_FILE="${STATE_DIR}/openvpn.profile"
 OPENVPN_LOG="${OPENVPN_LOG:-/var/log/openvpn-client.log}"
+PROXY_STATE_DIR="${VPN_PROXY_STATE_DIR:-/tmp/devops-vpn-proxy}"
+PROXY_PID_FILE="${PROXY_STATE_DIR}/microsocks.pid"
+PROXY_PORT_FILE="${PROXY_STATE_DIR}/microsocks.port"
+PROXY_LOG="${VPN_PROXY_LOG:-${PROXY_STATE_DIR}/microsocks.log}"
+PROXY_ALLOWED_CIDRS_FILE="${VPN_PROXY_ALLOWED_CIDRS_FILE:-/etc/devops-tools/vpn-proxy-allowed-cidrs.conf}"
+PROXY_PORT=1080
 
 usage() {
   cat <<'EOF'
@@ -22,6 +28,8 @@ Comandos:
       Derruba VPN ativa. Sem perfil, derruba tudo que estiver ativo.
   status
       Mostra status de WireGuard e OpenVPN.
+  proxy up|down|status
+      Controla o proxy SOCKS5 local na porta 1080. Requer VPN ativa.
 
 Exemplos:
   vpn list
@@ -30,6 +38,7 @@ Exemplos:
   vpn down wg0 --type wireguard
   vpn down --type openvpn
   vpn status
+  vpn proxy up
 EOF
 }
 
@@ -172,6 +181,113 @@ wireguard_down() {
   run_as_root wg-quick down "$profile_file"
 }
 
+vpn_is_active() {
+  if command -v wg >/dev/null 2>&1 && [ -n "$(wg show interfaces 2>/dev/null || true)" ]; then
+    return 0
+  fi
+  openvpn_is_running
+}
+
+proxy_is_running() {
+  [ -f "$PROXY_PID_FILE" ] || return 1
+  local pid command_line
+  pid=$(cat "$PROXY_PID_FILE" 2>/dev/null || true)
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  command_line=$(ps -p "$pid" -o args= 2>/dev/null || true)
+  [[ "$command_line" == *microsocks* ]]
+}
+
+proxy_firewall_up() {
+  require_cmd iptables "O pacote iptables deve estar instalado na imagem."
+  run_as_root iptables -D INPUT -p tcp --dport "$PROXY_PORT" -j DEVOPS_VPN_PROXY 2>/dev/null || true
+  run_as_root iptables -N DEVOPS_VPN_PROXY 2>/dev/null || true
+  run_as_root iptables -F DEVOPS_VPN_PROXY
+  run_as_root iptables -A DEVOPS_VPN_PROXY -s 127.0.0.1/32 -j ACCEPT
+
+  local gateway cidr
+  gateway=$(ip route show default 2>/dev/null | awk '$1 == "default" && $2 == "via" { print $3; exit }')
+  if [[ "$gateway" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    run_as_root iptables -A DEVOPS_VPN_PROXY -s "${gateway}/32" -j ACCEPT
+  fi
+
+  if [ -f "$PROXY_ALLOWED_CIDRS_FILE" ]; then
+    while IFS= read -r cidr || [ -n "$cidr" ]; do
+      cidr="${cidr%%#*}"
+      cidr="$(printf '%s' "$cidr" | xargs)"
+      [ -n "$cidr" ] || continue
+      if ! python3 -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=False); sys.exit(0 if n.version == 4 else 1)' "$cidr"; then
+        echo "CIDR IPv4 inválido em $PROXY_ALLOWED_CIDRS_FILE: $cidr" >&2
+        return 1
+      fi
+      run_as_root iptables -A DEVOPS_VPN_PROXY -s "$cidr" -j ACCEPT
+    done < "$PROXY_ALLOWED_CIDRS_FILE"
+  fi
+
+  run_as_root iptables -A DEVOPS_VPN_PROXY -j DROP
+  if ! run_as_root iptables -C INPUT -p tcp --dport "$PROXY_PORT" -j DEVOPS_VPN_PROXY 2>/dev/null; then
+    run_as_root iptables -I INPUT 1 -p tcp --dport "$PROXY_PORT" -j DEVOPS_VPN_PROXY
+  fi
+}
+
+proxy_firewall_down() {
+  run_as_root iptables -D INPUT -p tcp --dport "$PROXY_PORT" -j DEVOPS_VPN_PROXY 2>/dev/null || true
+  run_as_root iptables -F DEVOPS_VPN_PROXY 2>/dev/null || true
+  run_as_root iptables -X DEVOPS_VPN_PROXY 2>/dev/null || true
+}
+
+proxy_up() {
+  require_cmd microsocks "O pacote microsocks deve estar instalado na imagem."
+  if ! vpn_is_active; then
+    echo "Ative uma VPN antes do proxy: vpn up <perfil> --type wireguard|openvpn" >&2
+    exit 1
+  fi
+  if proxy_is_running; then
+    echo "Proxy SOCKS5 já está ativo na porta $(cat "$PROXY_PORT_FILE" 2>/dev/null || echo "$PROXY_PORT")."
+    return
+  fi
+
+  mkdir -p "$PROXY_STATE_DIR"
+  rm -f "$PROXY_PID_FILE" "$PROXY_PORT_FILE"
+  proxy_firewall_up
+  nohup microsocks -i 0.0.0.0 -p "$PROXY_PORT" >"$PROXY_LOG" 2>&1 </dev/null &
+  local pid=$!
+  printf '%s\n' "$pid" > "$PROXY_PID_FILE"
+  printf '%s\n' "$PROXY_PORT" > "$PROXY_PORT_FILE"
+  sleep 1
+  if ! proxy_is_running; then
+    echo "Não foi possível iniciar o proxy SOCKS5. Log: $PROXY_LOG" >&2
+    cat "$PROXY_LOG" >&2 2>/dev/null || true
+    rm -f "$PROXY_PID_FILE" "$PROXY_PORT_FILE"
+    proxy_firewall_down
+    exit 1
+  fi
+  echo "Proxy SOCKS5 ativo na porta $PROXY_PORT. Redes permitidas: $PROXY_ALLOWED_CIDRS_FILE."
+}
+
+proxy_down() {
+  if ! proxy_is_running; then
+    rm -f "$PROXY_PID_FILE" "$PROXY_PORT_FILE"
+    proxy_firewall_down
+    echo "Proxy SOCKS5 inativo."
+    return
+  fi
+  local pid
+  pid=$(cat "$PROXY_PID_FILE")
+  kill "$pid" || true
+  rm -f "$PROXY_PID_FILE" "$PROXY_PORT_FILE"
+  proxy_firewall_down
+  echo "Proxy SOCKS5 finalizado."
+}
+
+proxy_status() {
+  if proxy_is_running; then
+    echo "Proxy SOCKS5 ativo na porta $(cat "$PROXY_PORT_FILE" 2>/dev/null || echo "$PROXY_PORT") (PID $(cat "$PROXY_PID_FILE"))."
+  else
+    echo "Proxy SOCKS5 inativo."
+  fi
+}
+
 status_all() {
   echo "WireGuard:"
   if command -v wg >/dev/null 2>&1; then
@@ -267,6 +383,7 @@ case "$cmd" in
 
     case "$type" in
       wireguard)
+        proxy_down
         if [ -z "$profile" ]; then
           require_cmd wg "Instale com: pkg_add install wireguard-tools"
           for iface in $(wg show interfaces 2>/dev/null || true); do
@@ -277,16 +394,20 @@ case "$cmd" in
         fi
         ;;
       openvpn)
+        proxy_down
         openvpn_down
         ;;
       auto)
         if [ -n "$profile" ]; then
           if [ -f "${OVPN_DIR}/${profile}" ] || [ -f "${OVPN_DIR}/${profile}.ovpn" ] || [ -f "${OVPN_DIR}/${profile}.conf" ] || [[ "$profile" == *.ovpn ]]; then
+            proxy_down
             openvpn_down
           else
+            proxy_down
             wireguard_down "$(resolve_wireguard_profile "$profile")"
           fi
         else
+          proxy_down
           openvpn_down || true
           if command -v wg >/dev/null 2>&1; then
             for iface in $(wg show interfaces 2>/dev/null || true); do
@@ -303,6 +424,19 @@ case "$cmd" in
     ;;
   status)
     status_all
+    ;;
+  proxy)
+    action="${1:-status}"
+    case "$action" in
+      up)
+        shift || true
+        [ "$#" -eq 0 ] || { echo "Uso: vpn proxy up|down|status" >&2; exit 1; }
+        proxy_up
+        ;;
+      down) proxy_down ;;
+      status) proxy_status ;;
+      *) echo "Uso: vpn proxy up|down|status" >&2; exit 1 ;;
+    esac
     ;;
   --help|-h|help|"")
     usage

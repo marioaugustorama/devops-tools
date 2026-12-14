@@ -18,6 +18,9 @@ azcopy	azure-tools	Ferramenta de cópia para Azure Storage
 mc	mc	MinIO Client compatível com S3
 rclone	rclone	Sincronização de arquivos multi-cloud
 bw	bitwarden	Bitwarden CLI para gestão de segredos
+codex	nodejs	Codex CLI da OpenAI
+node	nodejs	Runtime Node.js
+npm	nodejs	Package manager do Node.js
 mongosh	mongodb	MongoDB Shell
 mongodump	mongodb	MongoDB dump tool
 mongorestore	mongodb	MongoDB restore tool

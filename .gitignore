@@ -3,6 +3,7 @@
 pkg_state/
 vpn-configs/
 wireguard-keys/
+vpn-proxy-allowed-cidrs.conf
 run-dev.sh
 logs/
 *.log

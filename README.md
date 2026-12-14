@@ -128,6 +128,10 @@ Use o modo conforme o seu cenário:
 - `docker compose up -d` (daemon/persistente): ideal para manter o ambiente ativo e conectar por múltiplos terminais com `docker compose exec`.
 - `docker compose -f compose.yaml -f compose.vpn.yaml up -d`: mesmo daemon, porém com suporte a VPN dentro do container.
 
+Para controlar um container existente pelo `run.sh`, use `./run.sh restart` ou `./run.sh stop`. O script seleciona o mesmo Docker context usado para conectar; em execução sem terminal, indique-o com `DEVOPS_DOCKER_CONTEXT=<contexto>`. `DEVOPS_CONTAINER_NAME` escolhe o nome do container quando necessário.
+
+Os modos atuais mantêm `privileged` para permitir builds Docker-in-Docker.
+
 #### 1) Daemon com Docker Compose (`up -d`)
 
 Gere o `.env` automaticamente antes de subir. Isso sincroniza `DEVOPS_TAG` e `APP_VERSION` com o arquivo `version`:
@@ -253,13 +257,16 @@ DEVOPS_REMOTE_VOLUME_PREFIX=devops-remote DEVOPS_DOCKER_CONTEXT=meu-contexto-rem
 
 Na inicialização, o `run.sh` também:
 - normaliza as permissões executáveis dos scripts do workspace, principalmente `bin/*`
-- verifica se o checkout local está atrás do upstream e, se estiver limpo, faz `git pull --ff-only`
+- só atualiza o checkout com `git pull --ff-only` se `DEVOPS_WORKSPACE_AUTO_SYNC=1` for definido
+- mantém publicação de portas em `127.0.0.1` por padrão; configure `IP_BIND=0.0.0.0` apenas quando precisar expor o serviço na rede
 
-Se quiser desativar esse comportamento:
+Para habilitar a atualização automática:
 
 ```bash
-DEVOPS_WORKSPACE_AUTO_SYNC=0 DEVOPS_WORKSPACE_FIX_PERMS=0 ./run.sh
+DEVOPS_WORKSPACE_AUTO_SYNC=1 ./run.sh
 ```
+
+O acesso X11 automático também fica desativado por padrão. Para habilitá-lo em uma sessão, use `DEVOPS_X11_AUTO_XHOST=1`; a autorização concedida pelo script é removida quando ele termina.
 
 Ou com comando direto:
 
@@ -524,6 +531,21 @@ vpn down --type openvpn
 Observações:
 - `vpn up`/`vpn down` usam `sudo` automaticamente quando necessário.
 - OpenVPN roda em background e grava log em `/var/log/openvpn-client.log`.
+
+### Acessar sites da VPN pelo navegador do host
+
+O container inclui um proxy SOCKS5 para o navegador. Primeiro conecte a VPN e inicie o proxy:
+
+```bash
+vpn up wg0 --type wireguard
+vpn proxy up
+```
+
+Configure o navegador com SOCKS v5 em `127.0.0.1`, porta `1080`, e habilite a resolução DNS pelo proxy. Para desligar o proxy, use `vpn proxy down`; `vpn down` também o encerra.
+
+O acesso fica limitado aos clientes listados em `vpn-proxy-allowed-cidrs.conf`. O próprio host Docker é permitido automaticamente. Adicione um CIDR IPv4 por linha para autorizar outros clientes. Para aceitar conexões da rede local, defina `VPN_PROXY_BIND_IP=0.0.0.0` e inclua a faixa local no arquivo. A porta padrão do host é `1080` e pode ser alterada com `VPN_PROXY_PORT`.
+
+`0.0.0.0/0` no arquivo permite qualquer origem que alcance a porta. Só use essa regra se o bind e o firewall do host limitarem quem consegue conectar.
 
 ### Contextos por cliente dentro do container
 
