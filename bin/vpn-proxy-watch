@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+interval="${VPN_PROXY_WATCH_INTERVAL:-5}"
+state_dir="${VPN_STATE_DIR:-/var/lib/devops-pkg/vpn}"
+if ! [[ "$interval" =~ ^[0-9]+$ ]] || [ "$interval" -lt 1 ]; then
+    interval=5
+fi
+
+vpn_is_active() {
+    if command -v wg >/dev/null 2>&1 && [ -n "$(wg show interfaces 2>/dev/null || true)" ]; then
+        return 0
+    fi
+
+    if [ -f "$state_dir/openvpn.pid" ]; then
+        local pid
+        pid="$(cat "$state_dir/openvpn.pid" 2>/dev/null || true)"
+        [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && return 0
+    fi
+
+    return 1
+}
+
+proxy_is_active() {
+    vpn proxy status 2>/dev/null | grep -q 'Proxy SOCKS5 ativo'
+}
+
+if proxy_is_active; then
+    echo "Proxy já estava ativo ao iniciar o monitor; preservando seu estado."
+    while true; do
+        sleep "$interval"
+    done
+fi
+
+while true; do
+    if vpn_is_active; then
+        if ! proxy_is_active; then
+            vpn proxy up || true
+        fi
+    elif proxy_is_active; then
+        vpn proxy down || true
+    fi
+    sleep "$interval"
+done

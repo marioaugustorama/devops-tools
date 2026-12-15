@@ -26,11 +26,19 @@ read_env_value() {
 proxy_bind_ip="${VPN_PROXY_BIND_IP:-$(read_env_value VPN_PROXY_BIND_IP)}"
 proxy_port="${VPN_PROXY_PORT:-$(read_env_value VPN_PROXY_PORT)}"
 proxy_acl_path="${VPN_PROXY_ALLOWED_CIDRS_FILE:-$(read_env_value VPN_PROXY_ALLOWED_CIDRS_FILE)}"
+proxy_auto_start="${VPN_PROXY_AUTO_START:-$(read_env_value VPN_PROXY_AUTO_START)}"
+proxy_start_on_boot="${VPN_PROXY_START_ON_BOOT:-$(read_env_value VPN_PROXY_START_ON_BOOT)}"
 : "${proxy_bind_ip:=127.0.0.1}"
 : "${proxy_port:=1080}"
 : "${proxy_acl_path:=./vpn-proxy-allowed-cidrs.conf}"
+: "${proxy_auto_start:=0}"
+: "${proxy_start_on_boot:=0}"
 
 if [ ! -f "$proxy_acl_file" ]; then
+  if [ -d "$proxy_acl_file" ]; then
+    echo "Erro: caminho da ACL é um diretório: $proxy_acl_file" >&2
+    exit 1
+  fi
   cp "${ROOT_DIR}/vpn-proxy-allowed-cidrs.conf.example" "$proxy_acl_file"
   chmod 600 "$proxy_acl_file"
 fi
@@ -52,6 +60,8 @@ IP_BIND=127.0.0.1
 DEVOPS_PORTS=30000-30005:30000-30005
 VPN_PROXY_BIND_IP=${proxy_bind_ip}
 VPN_PROXY_PORT=${proxy_port}
+VPN_PROXY_AUTO_START=${proxy_auto_start}
+VPN_PROXY_START_ON_BOOT=${proxy_start_on_boot}
 VPN_PROXY_ALLOWED_CIDRS_FILE=${proxy_acl_path}
 EOF
 

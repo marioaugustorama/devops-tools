@@ -541,7 +541,11 @@ vpn up wg0 --type wireguard
 vpn proxy up
 ```
 
-Configure o navegador com SOCKS v5 em `127.0.0.1`, porta `1080`, e habilite a resolução DNS pelo proxy. Para desligar o proxy, use `vpn proxy down`; `vpn down` também o encerra.
+Configure o navegador com SOCKS v5 em `127.0.0.1`, porta `1080`, e habilite a resolução DNS pelo proxy. Para iniciar manualmente depois de conectar a VPN, use `vpn proxy up`; para desligar, use `vpn proxy down` (`vpn down` também encerra o proxy).
+
+`VPN_PROXY_AUTO_START=1` faz o container monitorar uma VPN iniciada manualmente: se o proxy estiver desligado, ele liga quando detectar a VPN e desliga quando a VPN cair. Se o proxy já estiver ativo quando o monitor iniciar, ele preserva esse estado.
+
+Para iniciar o proxy no boot do container, mesmo sem VPN ativa, defina também `VPN_PROXY_START_ON_BOOT=1`. Isso não inicia a VPN; o proxy permanece ativo quando ela desconectar. Sem esses ajustes, controle o proxy manualmente com `vpn proxy up` e `vpn proxy down`.
 
 O acesso fica limitado aos clientes listados em `vpn-proxy-allowed-cidrs.conf`. O próprio host Docker é permitido automaticamente. Adicione um CIDR IPv4 por linha para autorizar outros clientes. Para aceitar conexões da rede local, defina `VPN_PROXY_BIND_IP=0.0.0.0` e inclua a faixa local no arquivo. A porta padrão do host é `1080` e pode ser alterada com `VPN_PROXY_PORT`.
 

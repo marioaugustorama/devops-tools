@@ -5,6 +5,27 @@ WORKSPACE_DIR="$(pwd)"
 WORKSPACE_AUTO_SYNC="${DEVOPS_WORKSPACE_AUTO_SYNC:-0}"
 WORKSPACE_FIX_PERMS="${DEVOPS_WORKSPACE_FIX_PERMS:-1}"
 
+read_workspace_env() {
+    local wanted="$1" line value=""
+
+    [ -f "$WORKSPACE_DIR/.env" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "$wanted"=*) value="${line#*=}" ;;
+        esac
+    done < "$WORKSPACE_DIR/.env"
+
+    value="${value%$'\r'}"
+    if [[ "$value" == \"*\" ]]; then
+        value="${value#\"}"
+        value="${value%\"}"
+    elif [[ "$value" == \'*\' ]]; then
+        value="${value#\'}"
+        value="${value%\'}"
+    fi
+    printf '%s' "$value"
+}
+
 workspace_log() {
     printf '%s\n' "$*" >&2
 }
@@ -81,8 +102,14 @@ IMAGE_TAG=${DEVOPS_TAG:-$DEFAULT_TAG}
 
 # Mapeamento de portas (faixa consistente)
 PORTS="30000-30005:30000-30005"
+VPN_PROXY_PORT="${VPN_PROXY_PORT:-$(read_workspace_env VPN_PROXY_PORT)}"
 VPN_PROXY_PORT="${VPN_PROXY_PORT:-1080}"
+VPN_PROXY_BIND_IP="${VPN_PROXY_BIND_IP:-$(read_workspace_env VPN_PROXY_BIND_IP)}"
 VPN_PROXY_BIND_IP="${VPN_PROXY_BIND_IP:-127.0.0.1}"
+VPN_PROXY_AUTO_START="${VPN_PROXY_AUTO_START:-$(read_workspace_env VPN_PROXY_AUTO_START)}"
+VPN_PROXY_AUTO_START="${VPN_PROXY_AUTO_START:-0}"
+VPN_PROXY_START_ON_BOOT="${VPN_PROXY_START_ON_BOOT:-$(read_workspace_env VPN_PROXY_START_ON_BOOT)}"
+VPN_PROXY_START_ON_BOOT="${VPN_PROXY_START_ON_BOOT:-0}"
 VPN_PROXY_ALLOWED_CIDRS_FILE="${VPN_PROXY_ALLOWED_CIDRS_FILE:-}"
 
 USER_ID=$(id -u)
@@ -141,6 +168,8 @@ show_help() {
     echo "  Env: DEVOPS_WORKSPACE_FIX_PERMS=0|1 Corrige permissões executáveis do workspace"
     echo "  Env: DEVOPS_DNS=IP[,IP] DEVOPS_DNS_SEARCH=dominio[,dominio] DEVOPS_DNS_AUTO=0|1"
     echo "  Env: VPN_PROXY_BIND_IP=<IP> VPN_PROXY_PORT=<porta> Bind e porta local do proxy SOCKS5"
+    echo "  Env: VPN_PROXY_AUTO_START=0|1 Inicia o proxy quando detectar VPN ativa (padrão: 0)"
+    echo "  Env: VPN_PROXY_START_ON_BOOT=0|1 Inicia o proxy no boot sem iniciar a VPN (padrão: 0)"
     echo "  Env: VPN_PROXY_ALLOWED_CIDRS_FILE=<arquivo> Lista de redes clientes permitidas"
     echo "  Env: DEVOPS_GUI_AUTO=0|1 Propaga DISPLAY/WAYLAND e monta sockets gráficos locais"
     echo "  Env: DEVOPS_X11_AUTO_XHOST=0|1 Autoriza acesso X11 local antes do docker run (padrão: 0)"
@@ -492,12 +521,23 @@ run() {
         mkdir -p home backup logs "$PKG_STATE_DIR" "$VPN_CONFIG_DIR" "$OVPN_CONFIG_DIR" "$WG_KEYS_DIR"
         VPN_PROXY_ALLOWED_CIDRS_FILE="${VPN_PROXY_ALLOWED_CIDRS_FILE:-$(pwd)/vpn-proxy-allowed-cidrs.conf}"
         if [ ! -f "$VPN_PROXY_ALLOWED_CIDRS_FILE" ]; then
+            if [ -d "$VPN_PROXY_ALLOWED_CIDRS_FILE" ]; then
+                echo "Erro: caminho de ACL é um diretório: $VPN_PROXY_ALLOWED_CIDRS_FILE" >&2
+                return 1
+            fi
             mkdir -p "$(dirname "$VPN_PROXY_ALLOWED_CIDRS_FILE")"
             cp "$(dirname "${BASH_SOURCE[0]}")/vpn-proxy-allowed-cidrs.conf.example" "$VPN_PROXY_ALLOWED_CIDRS_FILE"
             chmod 600 "$VPN_PROXY_ALLOWED_CIDRS_FILE"
         fi
     elif [ -z "$VPN_PROXY_ALLOWED_CIDRS_FILE" ] && [ -n "$DEVOPS_REMOTE_WORKSPACE" ]; then
         VPN_PROXY_ALLOWED_CIDRS_FILE="$DEVOPS_REMOTE_WORKSPACE/vpn-proxy-allowed-cidrs.conf"
+    fi
+
+    if [ "$remote_context" -eq 1 ] && [[ "${remote_host,,}" == *note-zello* ]] && [ -n "$VPN_PROXY_ALLOWED_CIDRS_FILE" ]; then
+        local quoted_acl_path
+        printf -v quoted_acl_path '%q' "$VPN_PROXY_ALLOWED_CIDRS_FILE"
+        ssh -o BatchMode=yes -o ConnectTimeout=8 note-zello \
+            "if [ -d $quoted_acl_path ]; then echo 'Erro: ACL remota é um diretório.' >&2; exit 2; elif [ ! -f $quoted_acl_path ]; then echo 'Erro: arquivo de ACL remoto não existe.' >&2; exit 3; fi" || return 1
     fi
 
     docker_flags=(
@@ -511,6 +551,8 @@ run() {
         -e LOCAL_USER_ID="$USER_ID"
         -e LOCAL_GROUP_ID="$GROUP_ID"
         -e APP_VERSION="$VERSION"
+        -e VPN_PROXY_AUTO_START="$VPN_PROXY_AUTO_START"
+        -e VPN_PROXY_START_ON_BOOT="$VPN_PROXY_START_ON_BOOT"
         -p "$IP_BIND:$PORTS"
         -p "$VPN_PROXY_BIND_IP:$VPN_PROXY_PORT:1080"
     )
@@ -554,7 +596,7 @@ run() {
     fi
 
     if [ -n "$VPN_PROXY_ALLOWED_CIDRS_FILE" ]; then
-        docker_flags+=(-v "$VPN_PROXY_ALLOWED_CIDRS_FILE:/etc/devops-tools/vpn-proxy-allowed-cidrs.conf:ro")
+        docker_flags+=(--mount "type=bind,source=$VPN_PROXY_ALLOWED_CIDRS_FILE,target=/etc/devops-tools/vpn-proxy-allowed-cidrs.conf,readonly")
     fi
 
     if [ -n "$DEVOPS_DNS" ]; then
@@ -584,7 +626,7 @@ run() {
     fi
 
     # Propaga flags de controle de auto-restauração/manifestos quando definidos
-    for var in PKG_AUTO_RESTORE PKG_LAZY_INSTALL PKG_INDEX PKG_AUTO_LIST PKG_CACHE_DIR PKG_CACHE_ENABLED; do
+    for var in PKG_AUTO_RESTORE PKG_LAZY_INSTALL PKG_INDEX PKG_AUTO_LIST PKG_CACHE_DIR PKG_CACHE_ENABLED VPN_PROXY_WATCH_INTERVAL VPN_PROXY_WATCH_LOG; do
         if [ -n "${!var-}" ]; then
             docker_flags+=(-e "$var=${!var}")
         fi

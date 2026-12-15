@@ -15,6 +15,9 @@ PKG_BIN_DIR="${PKG_BIN_DIR:-/var/lib/devops-pkg/bin}"
 LAZY_LOADER_FILE="/tools/.pkg_add_lazy.sh"
 TOOLS_WEB_AUTOSTART="${TOOLS_WEB_AUTOSTART:-${BACKUP_WEB_AUTOSTART:-1}}"
 TOOLS_WEB_LOG="${TOOLS_WEB_LOG:-${BACKUP_WEB_LOG:-/var/log/tools-web.log}}"
+VPN_PROXY_AUTO_START="${VPN_PROXY_AUTO_START:-0}"
+VPN_PROXY_START_ON_BOOT="${VPN_PROXY_START_ON_BOOT:-0}"
+VPN_PROXY_WATCH_LOG="${VPN_PROXY_WATCH_LOG:-/var/log/vpn-proxy-watch.log}"
 # Compat legado (BACKUP_WEB_*)
 BACKUP_WEB_AUTOSTART="${BACKUP_WEB_AUTOSTART:-$TOOLS_WEB_AUTOSTART}"
 BACKUP_WEB_LOG="${BACKUP_WEB_LOG:-$TOOLS_WEB_LOG}"
@@ -265,6 +268,37 @@ start_tools_web_if_enabled() {
     echo "[entrypoint] Iniciando tools-web em background (log: $log_path)" >&2
     nohup /usr/local/bin/tools-web >> "$log_path" 2>&1 &
 }
+
+start_vpn_proxy_watcher_if_enabled() {
+    if [ "$VPN_PROXY_START_ON_BOOT" = "1" ]; then
+        echo "[entrypoint] Iniciando proxy SOCKS5 no boot, sem iniciar a VPN." >&2
+        VPN_PROXY_REQUIRE_VPN=0 vpn proxy up || echo "[entrypoint] Falha ao iniciar proxy SOCKS5 no boot." >&2
+    fi
+
+    if [ "$VPN_PROXY_AUTO_START" != "1" ]; then
+        return
+    fi
+
+    if ! command -v vpn-proxy-watch >/dev/null 2>&1; then
+        echo "[entrypoint] vpn-proxy-watch ausente; proxy automático não iniciado." >&2
+        return
+    fi
+
+    if pgrep -f "[/]usr/local/bin/vpn-proxy-watch" >/dev/null 2>&1; then
+        return
+    fi
+
+    local log_path="$VPN_PROXY_WATCH_LOG"
+    if ! touch "$log_path" 2>/dev/null; then
+        log_path="/tools/.vpn-proxy-watch.log"
+        touch "$log_path" 2>/dev/null || true
+    fi
+
+    echo "[entrypoint] Monitorando VPN para iniciar/parar o proxy SOCKS5 automaticamente (log: $log_path)." >&2
+    nohup /usr/local/bin/vpn-proxy-watch >> "$log_path" 2>&1 &
+}
+
+start_vpn_proxy_watcher_if_enabled
 
 # Se houver argumentos, execute-os como um comando
 if [ "$#" -gt 0 ]; then

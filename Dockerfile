@@ -139,11 +139,17 @@ COPY bin/hosts-editor /usr/local/bin
 COPY bin/enable-docs /usr/local/bin
 COPY bin/secret-run /usr/local/bin
 COPY bin/vpn /usr/local/bin
+COPY bin/vpn-proxy-watch /usr/local/bin
 COPY client /usr/local/lib/devops-tools/client
-RUN chmod +x /usr/local/scripts/*.sh /usr/local/bin/run_all.sh /usr/local/bin/pkg_add /usr/local/bin/pkg_apt /usr/local/bin/devops-tui /usr/local/bin/client /usr/local/bin/ssh-connect /usr/local/bin/hosts-editor /usr/local/bin/enable-docs /usr/local/bin/secret-run /usr/local/bin/vpn /usr/local/lib/devops-tools/client/*.sh
+RUN chmod +x /usr/local/scripts/*.sh /usr/local/bin/run_all.sh /usr/local/bin/pkg_add /usr/local/bin/pkg_apt /usr/local/bin/devops-tui /usr/local/bin/client /usr/local/bin/ssh-connect /usr/local/bin/hosts-editor /usr/local/bin/enable-docs /usr/local/bin/secret-run /usr/local/bin/vpn /usr/local/bin/vpn-proxy-watch /usr/local/lib/devops-tools/client/*.sh
 
 # Executa todos os scripts de instalação
 RUN /usr/local/bin/run_all.sh
+
+# VPN support is available in every container; profiles remain runtime-only.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends wireguard-tools openresolv && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 COPY entrypoint.sh /tmp/entrypoint.sh
 

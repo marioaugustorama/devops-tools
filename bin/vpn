@@ -14,6 +14,7 @@ PROXY_PORT_FILE="${PROXY_STATE_DIR}/microsocks.port"
 PROXY_LOG="${VPN_PROXY_LOG:-${PROXY_STATE_DIR}/microsocks.log}"
 PROXY_ALLOWED_CIDRS_FILE="${VPN_PROXY_ALLOWED_CIDRS_FILE:-/etc/devops-tools/vpn-proxy-allowed-cidrs.conf}"
 PROXY_PORT=1080
+VPN_PROXY_REQUIRE_VPN="${VPN_PROXY_REQUIRE_VPN:-1}"
 
 usage() {
   cat <<'EOF'
@@ -211,6 +212,11 @@ proxy_firewall_up() {
     run_as_root iptables -A DEVOPS_VPN_PROXY -s "${gateway}/32" -j ACCEPT
   fi
 
+  if [ -d "$PROXY_ALLOWED_CIDRS_FILE" ]; then
+    echo "Arquivo de ACL é um diretório: $PROXY_ALLOWED_CIDRS_FILE. Substitua-o por um arquivo regular com um CIDR IPv4 por linha." >&2
+    return 1
+  fi
+
   if [ -f "$PROXY_ALLOWED_CIDRS_FILE" ]; then
     while IFS= read -r cidr || [ -n "$cidr" ]; do
       cidr="${cidr%%#*}"
@@ -238,7 +244,7 @@ proxy_firewall_down() {
 
 proxy_up() {
   require_cmd microsocks "O pacote microsocks deve estar instalado na imagem."
-  if ! vpn_is_active; then
+  if [ "$VPN_PROXY_REQUIRE_VPN" != "0" ] && ! vpn_is_active; then
     echo "Ative uma VPN antes do proxy: vpn up <perfil> --type wireguard|openvpn" >&2
     exit 1
   fi
